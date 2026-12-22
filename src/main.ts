@@ -1,5 +1,5 @@
 import '@fontsource-variable/inter';
-import '@fontsource-variable/space-grotesk';
+import '@fontsource-variable/newsreader';
 import './style.css';
 import { analyze } from './lib/analyze';
 import { gate } from './lib/gate';
@@ -32,6 +32,8 @@ function load(): Saved {
 }
 
 let saved = load();
+let theme: 'dark' | 'light' = (() => { try { return (localStorage.getItem(KEY + '-theme') as any) || 'dark'; } catch { return 'dark'; } })();
+document.documentElement.dataset.theme = theme;
 let tab: Tab = 'review';
 let editing = false;
 let selected: string | null = null;
@@ -257,14 +259,19 @@ function render() {
   const nQ = a.questions.filter(q => q.source !== 'blocked').length;
   app.innerHTML = `
   <header class="top">
-    <div class="wrap-in">
+    <div class="wrap-in bar">
       <div class="brand"><span class="logo" aria-hidden="true"></span><b>BriefReady</b><span class="by">by Cyber Pulse</span></div>
-      <span class="status">${aiBusy ? 'AI reading…' : aiOn ? 'AI reading on · every line checked by the Proof Gate' : 'Rules only · your text stays in this browser'}</span>
+      <div class="row gap">
+        <span class="status"><i aria-hidden="true"></i>${aiBusy ? 'AI reading…' : aiOn ? 'AI on · every line checked by the Proof Gate' : 'Rules only · text stays in this browser'}</span>
+        <button class="btn small theme" id="theme" aria-label="Switch to ${theme === 'dark' ? 'light' : 'dark'} theme">${theme === 'dark' ? '☀ Light' : '☾ Dark'}</button>
+      </div>
     </div>
+    <div class="stripe" aria-hidden="true"></div>
     <div class="wrap-in hero">
-      <h1>No proof, no entry.</h1>
+      <h1>No proof, <em>no entry.</em></h1>
       <p>Paste a client’s message. BriefReady keeps only what the client really said in the brief, shows what is vague or missing, and ranks the questions to send.</p>
-      <div class="samples" role="group" aria-label="Try a sample"><span>Try a sample:</span>
+      <ul class="keys"><li><i class="k-ok"></i>Confirmed points quote the client word for word</li><li><i class="k-un"></i>Vague words get two readings</li><li><i class="k-mi"></i>Missing decisions become ranked questions</li></ul>
+      <div class="samples" role="group" aria-label="Try a sample"><span>Try a sample</span>
         ${SAMPLES.map(s => `<button class="chip${saved.request === s.text ? ' on' : ''}" data-sample="${s.id}">${esc(s.name)}</button>`).join('')}
       </div>
     </div>
@@ -322,6 +329,7 @@ app.addEventListener('click', e => {
   if (el.dataset.reset) { delete saved.overrides[el.dataset.reset]; save(); render(); return; }
   if (el.dataset.del) { saved.extra = saved.extra.filter(x => x.id !== el.dataset.del); save(); render(); return; }
   switch (el.id) {
+    case 'theme': theme = theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = theme; try { localStorage.setItem(KEY + '-theme', theme); } catch { /* ignore */ } render(); break;
     case 'toggle-edit': editing = !editing; render(); if (editing) $<HTMLTextAreaElement>('#req-input').focus(); break;
     case 'run': { const t = $<HTMLTextAreaElement>('#req-input').value.trim(); if (t) void review(t); else announce('Paste a request first'); break; }
     case 'copy-brief': void copy(briefText(a, briefFields(a, saved.overrides), checklist(a, saved.ticks, saved.extra), false), 'Brief'); break;
