@@ -2,13 +2,14 @@ import type { Analysis, DecisionKey } from './types';
 
 export const TBC = 'To be confirmed';
 
-export interface Field { key: string; label: string; value: string; quote?: string; status: 'confirmed' | 'tbc' | 'edited' }
+export interface Field { key: string; label: string; value: string; quote?: string; status: 'confirmed' | 'tbc' | 'edited' | 'answered'; version?: number }
+export type Answers = Record<string, { value: string; quote: string; v: number }>;
 export interface CheckItem { id: string; text: string; done: boolean; added: boolean }
 
-const FIELD_ORDER: (DecisionKey | 'project')[] = ['project', 'pagelist', 'features', 'text', 'photos', 'deadline', 'style', 'budget', 'domain', 'contact', 'payment', 'approver', 'done'];
+const FIELD_ORDER: (DecisionKey | 'project')[] = ['project', 'pagelist', 'features', 'concepts', 'count', 'platforms', 'formats', 'length', 'footage', 'platform', 'accounts', 'admin', 'text', 'photos', 'usage', 'colours', 'music', 'deadline', 'style', 'budget', 'domain', 'contact', 'payment', 'store', 'rights', 'approver', 'done'];
 
 /** Brief fields, filled only from confirmed decisions. Anything else reads "To be confirmed". */
-export function briefFields(a: Analysis, overrides: Record<string, string>): Field[] {
+export function briefFields(a: Analysis, overrides: Record<string, string>, answers: Answers = {}): Field[] {
   const project = a.points.find(p => p.kind === 'project' && p.status === 'confirmed');
   const out: Field[] = [];
   for (const key of FIELD_ORDER) {
@@ -26,7 +27,9 @@ export function briefFields(a: Analysis, overrides: Record<string, string>): Fie
       quote = confirmed ? d.pointIds.map(id => a.points.find(p => p.id === id)?.quote).filter(Boolean).join('” · “') : undefined;
     }
     const o = overrides[key];
-    if (o !== undefined && o.trim() !== '' && o !== value) out.push({ key, label, value: o, status: 'edited' });
+    const ans = answers[key];
+    if (o !== undefined && o.trim() !== '' && o !== value && o !== ans?.value) out.push({ key, label, value: o, status: 'edited' });
+    else if (ans) out.push({ key, label, value: ans.value, quote: ans.quote, status: 'answered', version: ans.v });
     else out.push({ key, label, value, quote, status: value === TBC ? 'tbc' : 'confirmed' });
   }
   return out;
@@ -45,9 +48,9 @@ export function briefText(a: Analysis, fields: Field[], items: CheckItem[], md: 
   lines.push(md ? '# Project brief (draft)' : 'PROJECT BRIEF (DRAFT)', '');
   lines.push(h('Agreed and open points'));
   for (const f of fields) {
-    const tag = f.status === 'edited' ? ' [edited by us, not yet confirmed by the client]' : '';
+    const tag = f.status === 'edited' ? ' [edited by us, not yet confirmed by the client]' : f.status === 'answered' ? ` [client answered, v${f.version}]` : '';
     lines.push(md ? `- **${f.label}:** ${f.value}${tag}` : `${f.label}: ${f.value}${tag}`);
-    if (f.quote && f.status === 'confirmed') lines.push(md ? `  - Client wrote: “${f.quote}”` : `   Client wrote: “${f.quote}”`);
+    if (f.quote && (f.status === 'confirmed' || f.status === 'answered')) lines.push(md ? `  - Client wrote: “${f.quote}”` : `   Client wrote: “${f.quote}”`);
   }
   lines.push('', h('Deliverables checklist'));
   for (const i of items) lines.push(`${md ? '- ' : ''}[${i.done ? 'x' : ' '}] ${i.text}${i.added ? ' (added by us)' : ''}`);

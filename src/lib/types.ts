@@ -1,6 +1,6 @@
 export type Kind =
   | 'project' | 'pagecount' | 'pages' | 'feature' | 'text' | 'photos' | 'deadline' | 'date'
-  | 'budget' | 'domain' | 'style' | 'approver' | 'done' | 'contact' | 'payprovider' | 'vague';
+  | 'budget' | 'domain' | 'style' | 'approver' | 'done' | 'contact' | 'payprovider' | 'vague' | 'pack';
 
 /** Something a reader proposes for the brief, with the words it rests on. */
 export interface Proposal {
@@ -31,9 +31,7 @@ export interface Blocked {
   source: 'assumption' | 'ai';
 }
 
-export type DecisionKey =
-  | 'deadline' | 'pagelist' | 'features' | 'text' | 'photos' | 'contact' | 'payment'
-  | 'style' | 'budget' | 'domain' | 'approver' | 'done';
+export type DecisionKey = string;
 
 export interface Decision {
   key: DecisionKey;
@@ -60,10 +58,13 @@ export interface Question {
   decision?: DecisionKey;
   unlocks: number;
   source: 'decision' | 'blocked' | 'vague';
+  vague?: string;
 }
 
 export interface Analysis {
   request: string;
+  type: import('./packs').ProjectType;
+  detected: import('./packs').ProjectType;
   points: Point[];
   blocked: Blocked[];
   decisions: Decision[];

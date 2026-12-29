@@ -191,3 +191,10 @@ table.map { width: 100%; border-collapse: collapse; font-size: 15px; }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); background: var(--accent); color: var(--accent-ink); padding: 10px 18px; border-radius: 99px; opacity: 0; transition: .2s; pointer-events: none; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+
+.types { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 8px; }
+.chip.small { min-height: 34px; padding: 5px 11px; font-size: 14px; }
+.tag.ans { background: var(--ok); color: var(--ok-ink); outline: 1px solid var(--ok-line); }
+.field.answered textarea { border-color: var(--ok-line); }
+.src-chip { font-size: 14px; background: var(--tint); border-radius: 8px; padding: 8px 10px; margin: 0 0 12px; }
+label.btn { display: inline-flex; align-items: center; }

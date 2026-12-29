@@ -2,6 +2,8 @@ import type { Analysis, Blocked, Decision, DecisionKey, Deliverable, Point, Prop
 import { extract } from './extract';
 import { gate } from './gate';
 import { vagueByKey } from './vocab';
+import { detectType, packOf, type ProjectType } from './packs';
+import { findAll } from './text';
 
 /**
  * Details a generic brief or AI draft tends to add on its own.
@@ -19,15 +21,16 @@ export const ASSUMPTIONS: { claim: string; evidence: RegExp; question: string }[
   { claim: 'Two rounds of design changes', evidence: /revision|changes|round/i, question: 'How many rounds of changes do you expect?' },
 ];
 
-const DECISION_LABEL: Record<DecisionKey, string> = {
+const DECISION_LABEL: Record<string, string> = {
   deadline: 'Launch date', pagelist: 'Page list', features: 'What the site must do', text: 'Page text',
   photos: 'Photos and logo', contact: 'Where enquiries go', payment: 'Payment account', style: 'Visual style',
   budget: 'Budget', domain: 'Domain and hosting', approver: 'Who approves', done: 'What counts as finished',
 };
 
-const PRIORITY: DecisionKey[] = ['deadline', 'pagelist', 'features', 'text', 'photos', 'contact', 'payment', 'style', 'budget', 'domain', 'approver', 'done'];
+const PRIORITY: DecisionKey[] = ['deadline', 'pagelist', 'features', 'count', 'platforms', 'concepts', 'footage', 'text', 'photos', 'contact', 'payment', 'formats', 'length', 'platform', 'accounts', 'style', 'budget', 'usage', 'colours', 'music', 'admin', 'store', 'rights', 'domain', 'approver', 'done'];
 
 const NEEDS: Record<string, DecisionKey[]> = {
+  // website deliverables
   page: ['deadline', 'text', 'style'],
   pages: ['deadline', 'pagelist', 'text', 'style'],
   website: ['deadline', 'pagelist', 'features', 'text', 'style'],
@@ -157,38 +160,62 @@ function deliverables(points: Point[], decisions: Decision[]): Deliverable[] {
 function questions(decisions: Decision[], dels: Deliverable[], points: Point[], blocked: Blocked[]): Question[] {
   const unlocks = (k: DecisionKey) => dels.filter(d => d.waiting.includes(k)).length;
   const main: Question[] = decisions.filter(d => d.status !== 'confirmed' && d.question).map(d => ({
-    id: `q-${d.key}`, text: d.question, decision: d.key, unlocks: unlocks(d.key), source: 'decision' as const,
+    id: `q-${d.key}`, text: d.question, decision: d.key, unlocks: unlocks(d.key), source: 'decision' as const, vague: d.vague && d.question.includes('(a)') ? d.vague : undefined,
   }));
   // Vague words that no decision already asks about
   const asked = new Set(decisions.map(d => d.vague).filter(Boolean));
   for (const p of points)
     if (p.vague && p.vagueWord && !asked.has(p.vague)) {
       asked.add(p.vague);
-      main.push({ id: `q-v-${p.id}`, text: readingQuestion(p.vagueWord, p.vague), unlocks: 0, source: 'vague' });
+      main.push({ id: `q-v-${p.id}`, text: readingQuestion(p.vagueWord, p.vague), unlocks: 0, source: 'vague', vague: p.vague });
     }
-  main.sort((a, b) => b.unlocks - a.unlocks
-    || PRIORITY.indexOf(a.decision ?? 'done') - PRIORITY.indexOf(b.decision ?? 'done'));
+  const pr = (k?: string) => { const i = PRIORITY.indexOf(k ?? 'done'); return i < 0 ? PRIORITY.length : i; };
+  main.sort((a, b) => b.unlocks - a.unlocks || pr(a.decision) - pr(b.decision));
   const extra: Question[] = blocked.map(b => ({ id: `q-${b.id}`, text: b.question, unlocks: 0, source: 'blocked' as const }));
   return [...main, ...extra];
 }
 
 /** Runs the whole review: rules, optional AI proposals, the Proof Gate, decisions and the Start Map. */
-export function analyze(request: string, aiProposals: Proposal[] = []): Analysis {
+export function analyze(request: string, aiProposals: Proposal[] = [], forced?: ProjectType): Analysis {
+  const detected = detectType(request);
+  const type = forced ?? detected;
+  const pack = packOf(type);
   const points: Point[] = [];
   const blocked: Blocked[] = [];
-  for (const p of [...extract(request), ...aiProposals]) {
+  const packProposals: Proposal[] = [];
+  for (const d of pack.add) {
+    const m = findAll(request, d.evidence)[0];
+    if (m) packProposals.push({ kind: 'pack', feature: d.key, label: `${d.label}: ${m.text}`, quote: m.text, source: 'rules' });
+  }
+  for (const p of [...extract(request), ...packProposals, ...aiProposals]) {
     const r = gate(request, p);
     if (!r.ok) { blocked.push(r.blocked); continue; }
     const dup = points.find(q => q.start < r.point.end && r.point.start < q.end);
     if (!dup) points.push(r.point);
   }
   for (const a of ASSUMPTIONS) {
+    if (type !== 'website' && /Online payments|Contact form|domain|page text/i.test(a.claim)) continue;
     if (a.evidence.test(request)) continue;
     const r = gate(request, { kind: 'feature', label: a.claim, quote: '', source: 'rules' });
     if (!r.ok) blocked.push({ ...r.blocked, reason: 'Nothing in the request says this.', question: a.question, source: 'assumption' });
   }
   points.sort((a, b) => a.start - b.start);
-  const decisions = decide(points);
-  const dels = deliverables(points, decisions);
-  return { request, points, blocked, decisions, deliverables: dels, questions: questions(decisions, dels, points, blocked) };
+  let decisions = decide(points).filter(d => !pack.drop.includes(d.key));
+  for (const d of pack.add) {
+    const p = points.find(x => x.kind === 'pack' && x.feature === d.key);
+    DECISION_LABEL[d.key] = d.label;
+    decisions.push(p
+      ? { key: d.key, label: d.label, status: p.status === 'confirmed' ? 'confirmed' : 'unclear', detail: p.quote, pointIds: [p.id], question: p.status === 'confirmed' ? '' : d.question }
+      : { key: d.key, label: d.label, status: 'missing', detail: 'Not said', pointIds: [], question: d.question });
+  }
+  let dels: Deliverable[];
+  if (pack.deliverables) {
+    const open = new Set(decisions.filter(d => d.status !== 'confirmed').map(d => d.key));
+    const have = new Set(decisions.map(d => d.key));
+    dels = pack.deliverables.map(([label, needs], i) => {
+      const n = needs.filter(k => have.has(k));
+      return { id: `d${i}`, label, needs: n, waiting: n.filter(k => open.has(k)) };
+    });
+  } else dels = deliverables(points, decisions);
+  return { request, type, detected, points, blocked, decisions, deliverables: dels, questions: questions(decisions, dels, points, blocked) };
 }

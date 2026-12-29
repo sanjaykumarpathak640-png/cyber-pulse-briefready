@@ -2,7 +2,7 @@
 
 **No proof, no entry.** Paste a client’s project request. BriefReady keeps only what the client really said in the brief, shows what is vague or missing, and ranks the questions to send.
 
-Team **Cyber Pulse**: Antra Priyadarshini (team leader), Ayush Kumar, Shiksha Rawat, Akanksha Mishra, Md Akil Akhtar, Kavya Nirmal. Round 2: The Build.
+Team **Cyber Pulse**: Antra Priyadarshini (team leader), Ayush Kumar, Shiksha Rawat, Akanksha Mishra, Md Akil Akhtar, Kavya Nirmal. Round 3: The Finish.
 
 ## The core workflow
 

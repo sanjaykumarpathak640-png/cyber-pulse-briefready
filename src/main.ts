@@ -8,15 +8,23 @@ import { briefFields, briefText, checklist, questionMessage, TBC } from './lib/b
 import { SAMPLES } from './lib/samples';
 import { esc } from './lib/text';
 import { vagueByKey } from './lib/vocab';
-import type { Analysis, Point, Proposal } from './lib/types';
+import type { Analysis, Point, Proposal, Question } from './lib/types';
+import { PACKS, type ProjectType } from './lib/packs';
+import { parseReply, type ReplyMatch } from './lib/reply';
+import { readEmail, lineOf } from './lib/email';
+import type { Answers } from './lib/brief';
 
-type Tab = 'review' | 'map' | 'brief' | 'questions';
+type Tab = 'review' | 'map' | 'brief' | 'questions' | 'reply';
 interface Saved {
   request: string;
   overrides: Record<string, string>;
   ticks: Record<string, boolean>;
   extra: { id: string; text: string; done: boolean }[];
   qPick: Record<string, boolean>;
+  type?: ProjectType;
+  answers?: Answers;
+  versions?: { v: number; at: string; changes: string[] }[];
+  source?: { name: string; subject?: string; from?: string };
 }
 
 const KEY = 'cyberpulse-briefready-v1';
@@ -41,7 +49,9 @@ let ai: Proposal[] = [];
 let aiOn = false;
 let aiBusy = false;
 let gateTest: { label: string; quote: string; ok: boolean; why: string }[] | null = null;
-let a: Analysis = analyze(saved.request);
+let a: Analysis = analyze(saved.request, [], saved.type);
+let replyText = '';
+let replyCheck: { matches: ReplyMatch[]; unmatched: string[] } | null = null;
 
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch { /* ignore */ }
@@ -72,7 +82,7 @@ async function copy(text: string, what: string) {
 }
 
 function rerun() {
-  a = analyze(saved.request, ai);
+  a = analyze(saved.request, ai, saved.type);
   gateTest = null;
 }
 
@@ -104,11 +114,17 @@ function requestPanel(): string {
       <h2 id="req-h">Client’s request</h2>
       <button class="btn small" id="toggle-edit">${editing ? 'Cancel' : 'Paste a new request'}</button>
     </div>
+    <div class="types" role="group" aria-label="Project type"><span class="mini">Project type:</span>
+      ${PACKS.map(p => `<button class="chip small${a.type === p.id ? ' on' : ''}" data-type="${p.id}">${esc(p.label)}${a.detected === p.id ? ' ✓' : ''}</button>`).join('')}
+    </div>
+    <p class="mini" style="margin:-4px 0 12px">✓ = found from the request. Change it if it is wrong.</p>
+    ${saved.source ? `<p class="src-chip">From email: <b>${esc(saved.source.subject || saved.source.name)}</b>${saved.source.from ? ` · ${esc(saved.source.from)}` : ''}</p>` : ''}
     ${editing ? `
       <label class="sr" for="req-input">Paste the client’s message</label>
       <textarea id="req-input" maxlength="${MAX}" rows="9" placeholder="Paste a WhatsApp message or email from the client…">${esc(saved.request)}</textarea>
       <div class="row between"><span class="hint" id="char-count">${saved.request.length} / ${MAX}</span>
-      <button class="btn primary" id="run">Review request</button></div>`
+      <span class="row gap"><label class="btn" for="eml">Import email (.eml or .txt)</label><input type="file" id="eml" accept=".eml,.txt,message/rfc822,text/plain" class="sr">
+      <button class="btn primary" id="run">Review request</button></span></div>`
     : `<blockquote class="quote-view" id="quote-view">${highlighted()}</blockquote>
       <p class="legend"><span class="tag ok">Confirmed</span> the client said it · <span class="tag un">Unclear</span> said, but vague. Click a highlight to find its point.</p>`}
     <dl class="counts">
@@ -128,7 +144,7 @@ function pointCard(p: Point): string {
   return `<li class="card pt ${p.status}${selected === p.id ? ' sel' : ''}" data-pt="${p.id}">
     <button class="pt-btn" data-pt="${p.id}" aria-label="Show in request: ${esc(p.label)}">
       <span class="pt-title">${title}</span>
-      ${p.kind !== 'vague' ? `<span class="pt-quote">“${esc(p.quote)}”</span>` : ''}
+      ${p.kind !== 'vague' ? `<span class="pt-quote">“${esc(p.quote)}”${saved.source ? ` · email, line ${lineOf(a.request, p.start)}` : ''}</span>` : ''}
       ${p.source === 'ai' ? '<span class="src">From AI, passed the Proof Gate</span>' : ''}
     </button>
     ${v ? `<div class="readings" aria-label="Two readings">
@@ -191,7 +207,7 @@ function mapTab(): string {
 /* ---------- brief ---------- */
 
 function briefTab(): string {
-  const fields = briefFields(a, saved.overrides);
+  const fields = briefFields(a, saved.overrides, saved.answers);
   const items = checklist(a, saved.ticks, saved.extra);
   return `
   <div class="row between wrap gap">
@@ -207,10 +223,10 @@ function briefTab(): string {
       <label for="f-${f.key}">${esc(f.label)}</label>
       <div class="fv">
         <textarea id="f-${f.key}" data-field="${f.key}" rows="1">${esc(f.value)}</textarea>
-        <span class="tag ${f.status === 'confirmed' ? 'ok' : f.status === 'edited' ? 'ed' : 'tbc'}">${f.status === 'confirmed' ? 'Confirmed' : f.status === 'edited' ? 'Edited by you' : 'To be confirmed'}</span>
+        <span class="tag ${f.status === 'confirmed' ? 'ok' : f.status === 'answered' ? 'ans' : f.status === 'edited' ? 'ed' : 'tbc'}">${f.status === 'confirmed' ? 'Confirmed' : f.status === 'answered' ? `Client answered · v${f.version}` : f.status === 'edited' ? 'Edited by you' : 'To be confirmed'}</span>
         ${f.status === 'edited' ? `<button class="link" data-reset="${f.key}">Undo edit</button>` : ''}
       </div>
-      ${f.quote && f.status === 'confirmed' ? `<p class="fq">Client wrote: “${esc(f.quote)}”</p>` : ''}
+      ${f.quote && f.status === 'confirmed' ? `<p class="fq">Client wrote: “${esc(f.quote)}”</p>` : f.quote && f.status === 'answered' ? `<p class="fq">Client replied: “${esc(f.quote)}”</p>` : ''}
     </div>`).join('')}
   </div>
   <h3 class="sub">Deliverables checklist</h3>
@@ -228,6 +244,35 @@ function briefTab(): string {
 function picked(qid: string, i: number, source: string): boolean {
   if (qid in saved.qPick) return saved.qPick[qid];
   return source !== 'blocked' && i < MAIN_Q;
+}
+
+function chosenQuestions(): Question[] {
+  const main = a.questions.filter(q => q.source !== 'blocked');
+  const extra = a.questions.filter(q => q.source === 'blocked');
+  return [...main.map((q, i) => ({ q, on: picked(q.id, i, q.source) })), ...extra.map(q => ({ q, on: picked(q.id, 99, q.source) }))].filter(x => x.on).map(x => x.q);
+}
+
+function replyTab(): string {
+  const asked = chosenQuestions();
+  const vs = saved.versions ?? [];
+  return `
+  <p class="lead-in">Paste what the client wrote back, for example “1: 10 January, 2: b”. Each numbered answer is matched to the question with that number in your message. Nothing changes until you apply it.</p>
+  <div class="qgrid">
+    <div>
+      <label for="reply-in" class="msg-h">Client’s reply</label>
+      <textarea id="reply-in" rows="7" placeholder="1: 10 January&#10;2: Home, Collections, About, Contact&#10;3: b">${esc(replyText)}</textarea>
+      <div class="row gap" style="margin-top:10px"><button class="btn" id="reply-check" ${asked.length ? '' : 'disabled'}>Check the reply</button>
+      ${replyCheck?.matches.length ? '<button class="btn primary" id="reply-apply">Apply to the brief</button>' : ''}</div>
+      ${replyCheck ? `<ul class="qs" style="margin-top:14px">${replyCheck.matches.map(m => `<li><b>${m.n}. ${esc(m.question.text)}</b><span>Answer: “${esc(m.raw)}”${m.value !== m.raw ? ` → ${esc(m.value)}` : ''}</span>${m.clash ? `<span class="tag un">Clash: ${esc(m.clash)}</span>` : m.question.decision ? `<span class="tag ok">Fills “${esc(a.decisions.find(d => d.key === m.question.decision)?.label ?? '')}”</span>` : '<span class="tag tbc">Noted, no brief field</span>'}</li>`).join('')}
+        ${replyCheck.unmatched.map(u => `<li><span>Not matched: “${esc(u)}”. Start the line with the question number.</span></li>`).join('')}</ul>` : ''}
+    </div>
+    <div>
+      <p class="msg-h">Questions sent (${asked.length})</p>
+      <ol class="mini" style="padding-left:20px">${asked.map(q => `<li>${esc(q.text)}</li>`).join('')}</ol>
+      <h3 class="sub">Brief versions</h3>
+      ${vs.length ? `<ul class="qs">${[...vs].reverse().map(v => `<li><b>v${v.v}</b> <span class="mini">${esc(v.at)}</span><span>${v.changes.map(esc).join('<br>')}</span></li>`).join('')}</ul>` : '<p class="mini">v1 is the brief from the request. Each applied reply makes a new version here.</p>'}
+    </div>
+  </div>`;
 }
 
 function questionsTab(): string {
@@ -253,7 +298,7 @@ function questionsTab(): string {
 
 /* ---------- shell ---------- */
 
-const TABS: [Tab, string][] = [['review', 'Review'], ['map', 'Start Map'], ['brief', 'Brief and checklist'], ['questions', 'Questions']];
+const TABS: [Tab, string][] = [['review', 'Review'], ['map', 'Start Map'], ['brief', 'Brief and checklist'], ['questions', 'Questions'], ['reply', 'Client reply']];
 
 function render() {
   const nQ = a.questions.filter(q => q.source !== 'blocked').length;
@@ -283,7 +328,7 @@ function render() {
         ${TABS.map(([id, label]) => `<button role="tab" id="tab-${id}" aria-selected="${tab === id}" aria-controls="tp" tabindex="${tab === id ? 0 : -1}" data-tab="${id}">${label}${id === 'questions' ? ` <span class="n">${Math.min(nQ, MAIN_Q)}</span>` : ''}</button>`).join('')}
       </div>
       <div id="tp" role="tabpanel" aria-labelledby="tab-${tab}" tabindex="0">
-        ${tab === 'review' ? reviewTab() : tab === 'map' ? mapTab() : tab === 'brief' ? briefTab() : questionsTab()}
+        ${tab === 'review' ? reviewTab() : tab === 'map' ? mapTab() : tab === 'brief' ? briefTab() : tab === 'questions' ? questionsTab() : replyTab()}
       </div>
     </section>
   </main>
@@ -305,8 +350,9 @@ function selectPoint(id: string) {
   c?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
-async function review(text: string) {
-  saved = { request: text.slice(0, MAX), overrides: {}, ticks: {}, extra: [], qPick: {} };
+async function review(text: string, keepSource = false) {
+  saved = { request: text.slice(0, MAX), overrides: {}, ticks: {}, extra: [], qPick: {}, source: keepSource ? saved.source : undefined };
+  replyText = ''; replyCheck = null; tab = 'review';
   ai = [];
   editing = false; selected = null;
   rerun(); save(); render();
@@ -326,16 +372,42 @@ app.addEventListener('click', e => {
   if (el.dataset.sample) { const s = SAMPLES.find(x => x.id === el.dataset.sample)!; void review(s.text); return; }
   if (el.dataset.tab) { tab = el.dataset.tab as Tab; render(); $<HTMLElement>(`#tab-${tab}`).focus(); return; }
   if (el.dataset.pt) { selectPoint(el.dataset.pt); return; }
+  if (el.dataset.type) { saved.type = el.dataset.type as ProjectType; rerun(); save(); render(); announce(`Project type: ${el.textContent}`); return; }
   if (el.dataset.reset) { delete saved.overrides[el.dataset.reset]; save(); render(); return; }
   if (el.dataset.del) { saved.extra = saved.extra.filter(x => x.id !== el.dataset.del); save(); render(); return; }
   switch (el.id) {
     case 'theme': theme = theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = theme; try { localStorage.setItem(KEY + '-theme', theme); } catch { /* ignore */ } render(); break;
+    case 'reply-check': {
+      replyText = $<HTMLTextAreaElement>('#reply-in').value;
+      replyCheck = parseReply(replyText, chosenQuestions(), a);
+      render(); break;
+    }
+    case 'reply-apply': {
+      if (!replyCheck) break;
+      const vs = saved.versions ?? [];
+      const v = (vs.length ? vs[vs.length - 1].v : 1) + 1;
+      const answers = saved.answers ?? {};
+      const changes: string[] = [];
+      for (const m of replyCheck.matches) {
+        const k = m.question.decision;
+        if (!k) { changes.push(`Noted: ${m.raw}`); continue; }
+        const label = a.decisions.find(d => d.key === k)?.label ?? k;
+        const old = answers[k]?.value ?? (a.decisions.find(d => d.key === k)?.status === 'confirmed' ? a.decisions.find(d => d.key === k)!.detail : TBC);
+        answers[k] = { value: m.value, quote: m.raw, v };
+        delete saved.overrides[k];
+        changes.push(`${label}: ${old} → ${m.value}${m.clash ? ' (clash with the request)' : ''}`);
+      }
+      saved.answers = answers;
+      saved.versions = [...vs, { v, at: new Date().toLocaleString(), changes }];
+      replyCheck = null; replyText = '';
+      save(); tab = 'brief'; render(); announce(`Brief updated to v${v}`); break;
+    }
     case 'toggle-edit': editing = !editing; render(); if (editing) $<HTMLTextAreaElement>('#req-input').focus(); break;
     case 'run': { const t = $<HTMLTextAreaElement>('#req-input').value.trim(); if (t) void review(t); else announce('Paste a request first'); break; }
-    case 'copy-brief': void copy(briefText(a, briefFields(a, saved.overrides), checklist(a, saved.ticks, saved.extra), false), 'Brief'); break;
-    case 'copy-md': void copy(briefText(a, briefFields(a, saved.overrides), checklist(a, saved.ticks, saved.extra), true), 'Markdown brief'); break;
+    case 'copy-brief': void copy(briefText(a, briefFields(a, saved.overrides, saved.answers), checklist(a, saved.ticks, saved.extra), false), 'Brief'); break;
+    case 'copy-md': void copy(briefText(a, briefFields(a, saved.overrides, saved.answers), checklist(a, saved.ticks, saved.extra), true), 'Markdown brief'); break;
     case 'download': {
-      const blob = new Blob([briefText(a, briefFields(a, saved.overrides), checklist(a, saved.ticks, saved.extra), false)], { type: 'text/plain' });
+      const blob = new Blob([briefText(a, briefFields(a, saved.overrides, saved.answers), checklist(a, saved.ticks, saved.extra), false)], { type: 'text/plain' });
       const u = URL.createObjectURL(blob); const l = document.createElement('a'); l.href = u; l.download = 'project-brief.txt'; l.click(); URL.revokeObjectURL(u);
       break;
     }
@@ -371,6 +443,17 @@ app.addEventListener('input', e => {
 
 app.addEventListener('change', e => {
   const t = e.target as HTMLInputElement;
+  if (t.id === 'eml' && t.files?.[0]) {
+    const f = t.files[0];
+    if (f.size > 2_000_000) { announce('That file is too large'); return; }
+    f.text().then(raw => {
+      const r = readEmail(raw, f.name);
+      if (!r.text) { announce('No text found in that file'); return; }
+      saved.source = { name: r.name, subject: r.subject, from: r.from };
+      void review(r.text, true);
+    });
+    return;
+  }
   if (t.dataset.field) { render(); return; }
   if (t.dataset.tick !== undefined) {
     if (t.dataset.added === 'true') { const x = saved.extra.find(i => i.id === t.dataset.tick); if (x) x.done = t.checked; }

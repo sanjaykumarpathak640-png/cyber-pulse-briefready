@@ -101,7 +101,7 @@ export function extract(req: string): Proposal[] {
   for (const s of findAll(req, DATE)) {
     if (hits.some(h => inside(s, h))) continue;
     const sen = sentenceAt(req, s.start).text;
-    const isDeadline = DEADLINE_CONTEXT.test(sen) && !HANDOVER.test(sen);
+    const isDeadline = (DEADLINE_CONTEXT.test(sen) || /^(?:by|before|till|until|latest by)\b/i.test(s.text) || /\bneed (?:it|this)\b/i.test(sen)) && !HANDOVER.test(sen);
     add(s, { kind: isDeadline ? 'deadline' : 'date', label: isDeadline ? `Live by ${s.text.replace(/^(?:by|before|on|till|until|latest by)\s+/i, '').replace(/\s+tak$/i, '')}` : `Date mentioned: ${s.text}` });
   }
 
